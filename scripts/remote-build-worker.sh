@@ -11,7 +11,7 @@ mode="$1"
 jobs="$2"
 refresh_feeds="$3"
 log_file="$4"
-config_seed="${CONFIG_SEED:-1710.config}"
+config_seed="${CONFIG_SEED:-040.config}"
 
 case "$mode" in
 	kernel|world) ;;
@@ -59,7 +59,6 @@ run_build() {
 	bash scripts/set-build-version.sh .config
 	make defconfig
 	bash scripts/check-distfeeds.sh
-	bash scripts/check-gemtek-profile-isolation.sh --config .config
 
 	case "$mode" in
 		kernel)
@@ -80,7 +79,6 @@ run_build() {
 		echo "kernel config was not generated" >&2
 		exit 1
 	}
-	check_args=(--config .config --kernel-config "$kernel_config")
 	if [[ "$mode" == "world" ]]; then
 		bash scripts/check-firmware-artifacts.sh \
 			--config .config \
@@ -90,9 +88,7 @@ run_build() {
 			echo "image manifest was not generated" >&2
 			exit 1
 		}
-		check_args+=(--manifest "$manifest")
 	fi
-	bash scripts/check-gemtek-profile-isolation.sh "${check_args[@]}"
 
 	echo "REMOTE_BUILD_FINISHED=$(date --iso-8601=seconds)"
 	if [[ "$mode" == "world" && -d bin/targets/airoha/an7581 ]]; then

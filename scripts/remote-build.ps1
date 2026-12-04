@@ -18,7 +18,7 @@ pwsh ./scripts/remote-build.ps1 -Mode kernel -Jobs 4
 pwsh ./scripts/remote-build.ps1 -Mode world -Jobs 4
 
 .EXAMPLE
-pwsh ./scripts/remote-build.ps1 -Mode world -ConfigSeed 2010.config
+pwsh ./scripts/remote-build.ps1 -Mode world -ConfigSeed 040.config
 #>
 
 [CmdletBinding()]
@@ -35,8 +35,8 @@ param(
     [ValidateRange(1, 64)]
     [int]$Jobs = 4,
 
-    [ValidateSet('1710.config', '2010.config', '040.config', '040-tf.config')]
-    [string]$ConfigSeed = '1710.config',
+    [ValidateSet('040.config')]
+    [string]$ConfigSeed = '040.config',
 
     [switch]$RefreshFeeds,
 

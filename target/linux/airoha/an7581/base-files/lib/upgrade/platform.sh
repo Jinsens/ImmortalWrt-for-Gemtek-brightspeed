@@ -2,8 +2,6 @@ RAMFS_COPY_BIN='fitblk fit_check_sign'
 
 REQUIRE_IMAGE_METADATA=1
 
-. /lib/upgrade/gemtek-ubi.sh
-
 airoha_require_ubi_layout()
 {
 	local ubidev volume fip_volume
@@ -45,20 +43,7 @@ platform_check_image() {
 		nand_do_platform_check "$board" "$1"
 		return $?
 		;;
-	gemtek,xg2010g-ubi|\
-	gemtek,xg2010g-2g-ubi|\
-	gemtek,xg2010g-2g|\
-	gemtek,xr1710g-ubi)
-		gemtek_ubi_layout_check "$board" || {
-			echo "Unsupported Gemtek UBI layout; refusing sysupgrade."
-			return 1
-		}
-		fit_check_image "$1"
-		return $?
-		;;
-	nokia,xg-040g-md-ubi|\
-	nokia,xg-040g-tf-ubi|\
-	quantum,q1000k-ubi)
+	nokia,xg-040g-md-ubi)
 		fit_check_image "$1"
 		return $?
 		;;
@@ -71,27 +56,8 @@ platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
-		gemtek,xg2010g-ubi|\
-		gemtek,xg2010g-2g-ubi|\
-		gemtek,xg2010g-2g|\
-		gemtek,xr1710g-ubi)
-			gemtek_ubi_layout_check "$board" &&
-				airoha_require_ubi_layout factory && fit_do_upgrade "$1"
-			;;
-		gemtek,w1700k-ubi|\
-		gemtek,xg2010g|\
-		gemtek,xr1710g|\
-		nokia,xg-040g-md-ubi|\
-		nokia,xg-040g-tf-ubi|\
-		quantum,q1000k-ubi)
-			case "$board" in
-				nokia,xg-040g-md-ubi|nokia,xg-040g-tf-ubi)
-					airoha_require_ubi_layout bosa ri && fit_do_upgrade "$1"
-					;;
-				*)
-					fit_do_upgrade "$1"
-					;;
-			esac
+		nokia,xg-040g-md-ubi)
+			airoha_require_ubi_layout bosa ri && fit_do_upgrade "$1"
 			;;
 		*)
 			nand_do_upgrade "$1"

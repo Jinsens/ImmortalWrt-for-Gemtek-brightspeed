@@ -1,7 +1,39 @@
 # 更新日志
 
-本文件记录 Gemtek Brightspeed 固件仓库的重要功能、稳定性和维护变更。常规的
+本文件记录固件仓库的重要功能、稳定性和维护变更。常规的
 ImmortalWrt 上游合并不逐项展开，仅记录会影响本设备构建或运行行为的内容。
+
+## 裁剪为仅 Nokia XG-040G-MD
+
+### 保留范围
+
+- 唯一设备：Nokia XG-040G-MD，两个布局 profile（`nokia_xg-040g-md`、
+  `nokia_xg-040g-md-ubi`），唯一子目标 `airoha/an7581`。
+- 唯一种子配置：`040.config`（`DEVICE_nokia_xg-040g-md-ubi`）。
+
+### 删除内容
+
+- 子目标：`airoha/an7583`（XG-040G-MF）、`airoha/en7523`。
+- 设备：Gemtek W1700K / XR1710G（含 UBI 变体）/ XG2010G（含 2 GiB 变体）、
+  Quantum Q1000K、Nokia Valyrian、Nokia XG-040G-TF、AN7581/AN7583 EVB。
+- 设备树：上述设备对应的 `an7581-*.dts`、`an7583-*.dts*`、`en7523-*.dts`、
+  `an7581-npu-*.dtsi`；保留 `an7581.dtsi`、`an758x-nokia_xg-040g-*.dtsi` 与
+  `an7581-nokia_xg-040g-md*.dts`。
+- 种子配置 `1710.config`、`2010.config`、`040-tf.config`，以及 CI
+  `config_seed` 中的对应选项。
+- 设备专属运行时脚本：Gemtek UBI 布局校验与迁移（`gemtek-ubi.sh`、
+  `06_gemtek-ubi-compat`）、XR1710G 网卡名迁移、Gemtek 风扇控制、
+  XG2010G 兼容版本设置、`airoha-tod` 内核模块。
+- 校验脚本 `check-gemtek-profile-isolation.sh`、`check-xg2010g-network.sh`。
+
+### 调整内容
+
+- `03_pon_data`、`01_leds`、`02_network`、`lib/upgrade/platform.sh` 只保留
+  XG-040G-MD 分支；原 `18-xr1710g-firewall-defaults` 更名为
+  `18-flow-offload-defaults`，仅对 XG-040G-MD 生效。
+- `check-firmware-artifacts.sh` 只校验 XG-040G-MD 镜像。
+- 远程构建脚本（`remote-build.ps1`、`remote-build-worker.sh`、
+  `remote-build-runner.sh`）与 `check-distfeeds.sh` 的默认种子改为 `040.config`。
 
 ## 2026-10-08
 

@@ -6,11 +6,10 @@ on:
       config_seed:
         description: 'Build config'
         required: true
-        default: '1710.config'
+        default: '040.config'
         type: choice
         options:
-          - 1710.config
-          - 2010.config
+          - 040.config
       release_type:
         description: 'Release Type'
         required: true
@@ -64,12 +63,11 @@ jobs:
           echo "version_number=$version_number" >> $GITHUB_OUTPUT
           echo "version_code=$version_code" >> $GITHUB_OUTPUT
           case '${{ inputs.config_seed }}' in
-            1710.config) device_model=XR1710G ;;
-            2010.config) device_model=XG2010G ;;
+            040.config) device_model=XG-040G-MD ;;
             *) echo "Unsupported config seed: ${{ inputs.config_seed }}" >&2; exit 1 ;;
           esac
           echo "device_model=$device_model" >> $GITHUB_OUTPUT
-          echo "Build version: ImmortalWrt-for-Gemtek-brightspeed $device_model $version_number"
+          echo "Build version: ImmortalWrt-for-Nokia-XG-040G-MD $device_model $version_number"
 
       - name: Setup build environment
         run: |
@@ -100,7 +98,6 @@ jobs:
           VERSION_CODE='${{ steps.version.outputs.version_code }}' \
           bash scripts/set-build-version.sh .config
           bash scripts/check-distfeeds.sh
-          bash scripts/check-gemtek-profile-isolation.sh --config .config
           grep -q '^CONFIG_VERSION_DIST="ImmortalWrt naoki66 ' .config
           grep -q "^CONFIG_VERSION_PRODUCT=\"${{ steps.version.outputs.device_model }}\"" .config
           grep -q '^CONFIG_VERSION_NUMBER="' .config
@@ -153,20 +150,14 @@ jobs:
             tail -150 build.log || true
           fi
 
-      - name: Verify device isolation
+      - name: Verify firmware artifacts
         shell: bash
         run: |
           bash scripts/check-firmware-artifacts.sh \
             --config .config \
             --directory bin/targets/airoha/an7581
-          kernel_config=$(find build_dir/target-aarch64_cortex-a53_musl/linux-airoha_an7581 -path '*/linux-*/.config' -print -quit)
           manifest=$(find bin/targets/airoha/an7581 -maxdepth 1 -type f -name '*manifest' -print -quit)
-          test -n "$kernel_config"
           test -n "$manifest"
-          bash scripts/check-gemtek-profile-isolation.sh \
-            --config .config \
-            --kernel-config "$kernel_config" \
-            --manifest "$manifest"
 
       - name: Check build status
         if: always()
@@ -187,7 +178,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: gemtek-${{ inputs.config_seed }}-firmware
+          name: nokia-xg-040g-md-${{ inputs.config_seed }}-firmware
           path: |
             download.log
             build.log
@@ -261,7 +252,7 @@ jobs:
         with:
           tag_name: ${{ format('{0}-{1}', steps.version.outputs.date, steps.version.outputs.repo_commit) }}
           target_commitish: ${{ steps.version.outputs.repo_commit_full }}
-          name: ${{ format('{0} - Gemtek {1} Build ({2})', steps.version.outputs.date, steps.version.outputs.device_model, steps.version.outputs.repo_commit) }}
+          name: ${{ format('{0} - Nokia {1} Build ({2})', steps.version.outputs.date, steps.version.outputs.device_model, steps.version.outputs.repo_commit) }}
           body: ${{ steps.release_body.outputs.body }}
           draft: false
           prerelease: ${{ github.event.inputs.release_type == 'prerelease' }}
