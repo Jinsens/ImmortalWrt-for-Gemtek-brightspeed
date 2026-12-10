@@ -53,24 +53,6 @@
 			gpios = <&en7581_pinctrl 20 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "pon0-online";
 		};
-
-		led-4 {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_USB;
-			function-enumerator = <2>;
-			gpios = <&en7581_pinctrl 34 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "usbport";
-			trigger-sources = <&usb_port2>;
-		};
-
-		led-5 {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_USB;
-			function-enumerator = <1>;
-			gpios = <&en7581_pinctrl 35 GPIO_ACTIVE_LOW>;
-			linux,default-trigger = "usbport";
-			trigger-sources = <&usb_port1>;
-		};
 	};
 
 	reg_3p3v: regulator-3p3v {
@@ -80,24 +62,6 @@
 		regulator-max-microvolt = <3300000>;
 		regulator-min-microvolt = <3300000>;
 		regulator-name = "fixed-3.3V";
-	};
-
-	reg_usb_5v: regulator-usb-5v {
-		compatible = "regulator-fixed";
-		enable-active-high;
-		gpio = <&en7581_pinctrl 24 GPIO_ACTIVE_HIGH>;
-		regulator-boot-on;
-		regulator-max-microvolt = <5000000>;
-		regulator-min-microvolt = <5000000>;
-		regulator-name = "usb-5v";
-	};
-
-	/*
-	 * Controls both USB ports at once
-	 */
-	usb-power {
-		compatible = "regulator-output";
-		vout-supply = <&reg_usb_5v>;
 	};
 };
 
@@ -280,32 +244,32 @@
 	nvmem-cells = <&macaddr_factory_3e (1)>;
 };
 
-&usb0 {
-	status = "okay";
-
-	vusb33-supply = <&reg_3p3v>;
-
-	#address-cells = <1>;
-	#size-cells = <0>;
-
-	usb_port1: port@1 {
-		reg = <1>;
-		#trigger-source-cells = <0>;
-	};
-};
-
-&usb1 {
-	status = "okay";
-
-	mediatek,u3p-dis-msk = <0x1>;
-	phys = <&usb1_phy PHY_TYPE_USB2>;
-	vusb33-supply = <&reg_3p3v>;
-
-	#address-cells = <1>;
-	#size-cells = <0>;
-
-	usb_port2: port@1 {
-		reg = <1>;
-		#trigger-source-cells = <0>;
-	};
-};
+/*
+ * USB is not wired up on this board.
+ *
+ * There is deliberately no &usb0 / &usb1 override here: both controllers stay
+ * at the status = "disabled" that an7581.dtsi gives them, so nothing binds to
+ * them.  The board-level nodes that used to enable them are gone as well --
+ * the two port nodes (they only existed as usbport LED trigger sources), the
+ * fixed 5 V VBUS regulator on pinctrl gpio24, and the usbport LEDs that were
+ * the only consumers of all of the above.
+ *
+ * This never worked in the first place: the only USB symbols in
+ * target/linux/airoha/an7581/config-6.18 are CONFIG_USB_SUPPORT=y (the kernel
+ * framework, default y) and CONFIG_PHY_AIROHA_USB=y -- there is no host
+ * controller driver (no CONFIG_USB_XHCI_HCD, no mtk-xhci), so the "okay"
+ * overrides could not bind to anything.
+ *
+ * CONFIG_PHY_AIROHA_USB is intentionally kept.  Its Kconfig depends only on
+ * ARCH_AIROHA || COMPILE_TEST and OF, never on USB_SUPPORT, so turning USB
+ * support off does not remove it.  usb0_phy/usb1_phy remain in an7581.dtsi
+ * without a status property (so they still probe), and usb_pcs -- which the
+ * 748-phy-airoha-an7581-select-usb-hsgmii-for-ethernet patch hooks into --
+ * plus pcie2 share those SerDes lanes.  Dropping the driver to save nothing
+ * would break that lane-sharing if PCIe2 or the HSGMII switch is ever enabled.
+ *
+ * Not affected by this: the 2.5G port uses en8811 over phy-mode = "2500base-x"
+ * on gdm4 (see below), which never goes through usb_pcs, and usb_pcs is
+ * status = "disabled" and referenced by no board dtsi, so the HSGMII override
+ * in that patch is inert here either way.
+ */

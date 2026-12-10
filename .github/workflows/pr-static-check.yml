@@ -1,0 +1,145 @@
+name: Static Checks
+
+# Static gate for every push and pull request.
+#
+# Before this existed the only workflow was build-firmware.yml (workflow_dispatch
+# only), so nothing ran on a PR and two repo-owned checks --
+# scripts/check-pon-link-watchdog.sh and scripts/check-repo-consistency.sh --
+# were never executed by anything.  A guard nobody runs looks like coverage
+# while providing none.
+#
+# Deliberately cheap: no feeds, no toolchain, no network, no build.  It only
+# parses shell/YAML, runs the pure-static checks, and validates whitespace.
+# Expected runtime is well under a minute.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # Full history so `git diff --check` can be run against the base of
+          # the push/PR rather than the (always clean) working tree.
+          fetch-depth: 0
+
+      - name: Shell syntax of repository-owned scripts
+        shell: bash
+        run: |
+          set -eu
+          status=0
+
+          check() {
+            case "$(head -n 1 "$1")" in
+            *bash*) bash -n "$1" || status=1 ;;
+            *) sh -n "$1" || status=1 ;;
+            esac
+            printf '  %s\n' "$1"
+          }
+
+          echo "== repo-owned scripts =="
+          # Only the scripts this repository maintains; the rest of scripts/
+          # belongs to upstream OpenWrt and is not linted here.
+          for f in scripts/check-*.sh \
+                   scripts/set-build-version.sh \
+                   scripts/select-feed-providers.sh \
+                   scripts/apply-feed-patches.sh \
+                   scripts/fix-stale-golang-host.sh \
+                   scripts/summarize-build-errors.sh \
+                   scripts/remote-build-worker.sh \
+                   scripts/download-check-artifact.sh; do
+            if [ -f "$f" ]; then
+              check "$f"
+            fi
+          done
+
+          echo "== board base-files and files/ =="
+          for f in $(git ls-files files/ target/linux/airoha/); do
+            case "$f" in
+            *.sh|*/uci-defaults/*|*/board.d/*|*/lib/preinit/*|*/lib/upgrade/*)
+              check "$f"
+              ;;
+            *)
+              # Binary blobs live in this tree (the NPU firmware), so probe the
+              # shebang through a pipeline instead of a command substitution.
+              if head -n 1 "$f" 2>/dev/null | grep -q '^#!'; then
+                check "$f"
+              fi
+              ;;
+            esac
+          done
+
+          exit "$status"
+
+      - name: Parse workflow YAML
+        shell: bash
+        run: |
+          set -eu
+          for f in .github/workflows/*.yml; do
+            ruby -ryaml -e 'YAML.load_file(ARGV[0])' "$f"
+            echo "  parsed $f"
+          done
+
+      - name: PON link watchdog regression check
+        shell: bash
+        run: bash scripts/check-pon-link-watchdog.sh
+
+      - name: Repository consistency checks
+        shell: bash
+        run: bash scripts/check-repo-consistency.sh
+
+      - name: Fraglist GRO revert patch is present
+        shell: bash
+        run: |
+          # Upstream enables NETIF_F_GRO_FRAGLIST by default; patch 980 keeps it
+          # opt-in, without which routed IPTV multicast silently drops packets
+          # while unicast looks fine. The patch must never be dropped.
+          # The semantic assertion lives in scripts/check-repo-consistency.sh;
+          # this step only makes the guard visible as its own CI result.
+          patch=target/linux/airoha/patches-6.18/980-revert-fraglist-gro-by-default.patch
+          test -f "$patch" || {
+            echo "::error::$patch is missing; fraglist GRO defaults back to on and IPTV multicast breaks silently."
+            exit 1
+          }
+          echo "  present: $patch"
+
+      - name: Smoke-run the toolchain rebuild hook
+        shell: bash
+        run: |
+          # scripts/check-toolchain-clean.sh is a build hook (top-level Makefile,
+          # target `toolchain_rebuild_check`), not a standalone check: it reads
+          # .config, writes .toolchain_build_ver and may run `make targetclean`.
+          # Run it in a scratch tree so CI proves it executes without touching
+          # the checkout.
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/scripts" "$tmp/toolchain"
+          cp scripts/check-toolchain-clean.sh "$tmp/scripts/"
+          cp toolchain/build_version "$tmp/toolchain/"
+          printf 'CONFIG_GCC_VERSION="13.3.0"\n' > "$tmp/.config"
+          ( cd "$tmp" && sh scripts/check-toolchain-clean.sh )
+          echo "  check-toolchain-clean.sh runs cleanly"
+
+      - name: Whitespace errors
+        shell: bash
+        run: |
+          set -eu
+          base='${{ github.event.pull_request.base.sha || github.event.before }}'
+          if [ -z "$base" ] || \
+             [ "$base" = '0000000000000000000000000000000000000000' ] || \
+             ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base=$(git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)
+          fi
+          echo "== git diff --check $base..HEAD =="
+          git diff --check "$base" HEAD

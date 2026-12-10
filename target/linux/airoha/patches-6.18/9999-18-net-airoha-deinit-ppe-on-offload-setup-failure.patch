@@ -1,0 +1,42 @@
+From 89f37b2eb0907f2db78743753e0c78bb641775cb Mon Sep 17 00:00:00 2001
+From: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Date: Mon, 30 Nov 2026 07:44:19 +0000
+Origin: https://patchwork.kernel.org/project/netdevbpf/patch/20261130074419.98169-1-zhiqizhangg@gmail.com/
+Subject: [PATCH] net: airoha: deinit PPE on offload setup failures
+
+airoha_ppe_offload_setup() calls the NPU PPE init callback before
+waiting for the firmware-side configuration to finish. When
+airoha_ppe_wait_for_npu_init() fails, the error path only drops the NPU
+reference, leaving the NPU PPE side initialized even though setup did
+not complete.
+
+Call npu->ops.ppe_deinit(npu) before dropping the NPU reference,
+matching the normal teardown path. (The ppe_init_stats() branch remains
+non-fatal per 9999-14-net-airoha-ppe-tolerate-unsupported-flow-stats.)
+
+Fixes: f3206328bb52 ("net: airoha: Wait for NPU PPE configuration to complete in airoha_ppe_offload_setup()")
+Signed-off-by: Zhiqi Zhang <zhiqizhangg@gmail.com>
+---
+ drivers/net/ethernet/airoha/airoha_ppe.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2358,7 +2358,7 @@ static int airoha_ppe_offload_setup(stru
+ 	/* Wait for NPU PPE configuration to complete */
+ 	err = airoha_ppe_wait_for_npu_init(eth);
+ 	if (err)
+-		goto error_npu_put;
++		goto error_ppe_deinit;
+ 
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries > 0) {
+@@ -2380,6 +2380,8 @@ static int airoha_ppe_offload_setup(stru
+ 
+ 	return 0;
+ 
++error_ppe_deinit:
++	npu->ops.ppe_deinit(npu);
+ error_npu_put:
+ 	airoha_npu_put(npu);
+ 

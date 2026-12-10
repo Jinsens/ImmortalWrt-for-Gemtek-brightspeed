@@ -1,0 +1,112 @@
+From 383e43f3619e37a4610c29c757fed78059ad88ce Mon Sep 17 00:00:00 2001
+From: EngineerLuo <119156379+EngineerLuo@users.noreply.github.com>
+Date: Wed, 21 Oct 2026 18:50:46 +0800
+Subject: [PATCH] airoha-xpon: use netif_tx_stop_all_queues() instead of
+ netif_tx_disable()  airoha_xpon_set_data_path_link() is called from
+ airoha_xpon_probe() in deferred probe context. netif_tx_disable() acquires
+ tx_global_lock and per-queue _xmit_lock, which can deadlock and permanently
+ block deferred_probe_work, preventing netifd from starting.  Replace with
+ netif_tx_stop_all_queues() which sets the same QUEUE_STATE_DRV_XOFF bit
+ without any locking. This is the correct API for probe context and pairs
+ correctly with the existing netif_tx_wake_all_queues() call.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+## 问题描述
+
+在烽火 HG5585F-CU（AN7581）上刷入 ponwrt 固件后，设备无法联网。
+具体表现为：系统正常启动，但 ifconfig 中只有 eth0，lan1-4/pon0 接口均不可见
+（/etc/config/network 中有相关配置），netifd 守护进程未启动，
+br-lan 无 IP 地址，所有网络不可用。内核日志出现 RCU stall，
+调用栈卡在 `queued_spin_lock_slowpath`。
+
+## 根因分析
+
+`airoha_xpon_set_data_path_link()` 在 `airoha_xpon_probe()`（deferred
+probe 上下文）中被调用时，`netif_tx_disable()` 会获取 `tx_global_lock`
+和每个 TX 队列的 `_xmit_lock`。当另一个 CPU 正好在执行网络发送操作时，
+两把锁的获取顺序冲突导致永久死锁。
+
+死锁阻塞了 deferred_probe_work 工作队列 → netifd 永远无法启动 →
+全部网络瘫痪。
+
+调用链：
+airoha_xpon_probe()
+  → airoha_eth_pon_configure()
+    → airoha_xpon_set_data_path_link(xpon, false)
+      → netif_tx_disable(pon_netdev)   ← 这里死锁
+
+这是一个时序敏感的竞态条件：在 HG5585F-CT（电信版，lan1 有独立
+Maxlinear PHY，xpon probe 延迟到 17.3s）上不触发，但在 HG5585F-CU
+（联通版，全 DSA 交换口，probe 在 13.4s）上会触发。
+
+## 修复方案
+
+将 `airoha-xpon-main.c` 中 `airoha_xpon_set_data_path_link()` 函数的
+`netif_tx_disable(xpon->pon_netdev)` 替换为
+`netif_tx_stop_all_queues(xpon->pon_netdev)`。
+
+两个函数都设置 QUEUE_STATE_DRV_XOFF 标志位来停止所有 TX 队列，
+唯一的区别是 `netif_tx_stop_all_queues()` 不获取任何锁。
+
+内核头文件注释说明 DRV_XOFF 是驱动停止发送队列的标准标志位，
+`netif_tx_stop_all_queues()` 是内核为 probe/中断等无锁上下文提供的
+标准接口。与 ready 路径的 `netif_tx_wake_all_queues()`（清除
+DRV_XOFF）配对正确。
+
+这是一个最小化、零风险的修复：语义完全等价，行为不变，仅消除锁争用。
+
+## 修复效果
+
+- 消除 probe 上下文的死锁可能性
+- TX 队列停止/恢复逻辑完全不变
+- 所有调用此函数的场景（probe、EPON、PLOAM）均受益
+
+## 如果不修复的隐患
+
+- 内核版本更新或驱动加载顺序变化可能让竞态窗口重新暴露
+- 其他硬件批次/使用场景下可能触发
+- 上游至今未修，每个新用户都有踩坑风险
+
+## 测试验证
+
+已在烽火 HG5585F-CU 上验证：
+- 修复前（v1.0）：netifd 不启动，网络完全不可用
+- 修复后（v1.1）：系统正常启动，网络完全可用，零 RCU stall
+
+## 参考
+
+内核 6.18.55 include/linux/netdevice.h 中 netif_tx_disable() 和
+netif_tx_stop_all_queues() 的实现，两者最终都调用
+netif_tx_stop_queue() → set_bit(__QUEUE_STATE_DRV_XOFF)，
+区别仅在于前者额外获取 tx_global_lock 和每队列 _xmit_lock。
+Origin: pbs05/openwrt-pon-drivers@383e43f3619e37a4610c29c757fed78059ad88ce
+(cherry picked from commit 383e43f3619e37a4610c29c757fed78059ad88ce)
+
+Carried as a feed patch instead of switching the feed URL: the pinned
+naoki66 line has forked from pbs05 and carries XG-PON commits that pbs05
+does not have (e19bde0 G.987.3 seven ONU states, 3e581b6 PLOAMd IRQ
+deadlock, 6bf6bb6 AES key-switch timeout). Taking the URL would lose
+them, so this single upstream commit is carried here instead.
+
+---
+ airoha-xpon/src/airoha-xpon-main.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/airoha-xpon/src/airoha-xpon-main.c b/airoha-xpon/src/airoha-xpon-main.c
+index a608a60..9623c27 100644
+--- a/airoha-xpon/src/airoha-xpon-main.c
++++ b/airoha-xpon/src/airoha-xpon-main.c
+@@ -38,7 +38,7 @@ void airoha_xpon_set_data_path_link(struct airoha_xpon *xpon, bool ready)
+ 		netif_tx_wake_all_queues(xpon->pon_netdev);
+ 	} else {
+ 		netif_carrier_off(xpon->pon_netdev);
+-		netif_tx_disable(xpon->pon_netdev);
++		netif_tx_stop_all_queues(xpon->pon_netdev);
+ 	}
+ }
+ 
+-- 
+2.54.0
+

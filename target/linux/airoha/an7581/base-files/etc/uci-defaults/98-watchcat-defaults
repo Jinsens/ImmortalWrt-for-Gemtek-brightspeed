@@ -1,6 +1,33 @@
 #!/bin/sh
+#
+# watchcat defaults for Nokia XG-040G-MD.
+#
+# watchcat stays DISABLED by default, on purpose:
+#
+#   - A userspace watchdog cannot recover the failure modes that actually
+#     matter here. It pings from userspace, so it is dead exactly when the box
+#     is hard-hung; and when only the PON data path is wedged, the kernel-level
+#     policy in etc/sysctl.d/99-kernel-oops-debug.conf (panic_on_oops=1 +
+#     kernel.panic=30) already turns the resulting Oops into a clean reboot.
+#   - Enabling ping_reboot with an aggressive period would add a *new* failure
+#     mode instead: a WAN outage longer than the period (ISP maintenance, PPPoE
+#     renegotiation, the PON MAC reload that /usr/sbin/pon-link-watchdog itself
+#     performs) reboots a box whose LAN was perfectly healthy.
+#
+# The PON-specific wedge is handled by /usr/sbin/pon-link-watchdog instead,
+# which distinguishes "WAN down" from "downstream receive path wedged" and only
+# reloads the PON MAC.
+#
+# What this script still does: replace the stock 8.8.8.8 ping target with a
+# domestic resolver, and switch off untouched stock configurations so a user
+# who never opened the watchcat page is not left with a live ping-reboot timer
+# pointing at an unreachable host. The user may re-enable it in LuCI.
+#
+# No `uci commit` here on purpose: /etc/init.d/boot runs uci_apply_defaults,
+# which commits every default applied by this directory in one pass.
 
 # Replace the upstream ping target and disable untouched stock configurations.
+uci -q get watchcat.@watchcat[0] >/dev/null || exit 0
 mode="$(uci -q get watchcat.@watchcat[0].mode)"
 period="$(uci -q get watchcat.@watchcat[0].period)"
 pinghosts="$(uci -q get watchcat.@watchcat[0].pinghosts)"

@@ -1,25 +1,57 @@
-# XG-PON RX 停滞恢复修复（2026-11-08）
+# XG-PON RX 停滞：现场记录与状态更正（2026-11-08 记录，2026-12-05 更正）
 
-## 日志与根因
+> **本文已更正。** 2026-11-08 的版本声称「RX stall 恢复修复已推送到两个私有
+> feed 的 `main`，`airoha-xpon` 包版本从 r68 升到 r69」。这个声明是**错的**，
+> 见 §2。当前构建出的固件**不包含**该文档所描述的内核侧 RX stall 恢复。
+> 原文档的现场日志观察（§1）仍然有效，保留下来；被推翻的部分逐条更正。
+
+## 1. 仍然有效的现场记录
 
 日志 `完整日志.txt` 在 16:53:18 和 17:24:16 附近出现
 `int=0x8000 fifo=0x180`，随后 PPP LCP 心跳失联、PPPoE PADO 超时。
 用户态 watchdog 检测时 ONU 仍处于 O5；重载 xPON 后 PPPoE 恢复。
 
-驱动 `airoha_xpon_xgpon_rx_stall()` 原本在每次消费
-`rx_stall_pending` 时都清空采样状态，并将 `rx_stall_since` 更新为当前时间。
-持续的 MBI overrun IRQ 因此不断重启 30 秒计时，导致内核恢复无法到期。
-已有 QDMA 描述符补充补丁和 IRQ 屏蔽措施不能消除这个恢复状态机错误。
+这组现象是真实的，并且与本仓库的 `929-net-airoha-refill-RX-rings-with-no-host-descriptors.patch`
+所描述的根因一致：QDMA 的 `RX_NO_CPU_DSCP` 中断只被清状态、从未唤醒 NAPI，
+于是被失败补充掏空的 RX ring 再也不收包，PON MAC 的 MBI RX FIFO 在后面持续
+溢出（`fifo=0x180, int=0x8000`）。FIFO 最初为何溢出仍需真机结合 QDMA 队列状态
+和流量压力继续验证。
 
-这次修复让已经 armed 的 watchdog 保留采样基线和截止时间，首次读取到
-有效 datapath 统计后开始计时。没有 RX 进展时可触发原有 MAC epoch reset；
-真实 RX 进展、离开 O5 和重启次数退避仍按原规则处理。这个路径不依赖
-本机 PPPoE，桥接模式也可以使用内核恢复。
+## 2. 更正：内核侧 `rx_stall` 恢复从未存在
 
-这解决了接收停滞后的自动恢复被中断风暴阻止的问题；FIFO 最初为何溢出，
-仍需要真机结合 QDMA 队列状态和流量压力继续验证，不能仅凭此日志确认。
+原文档用整节篇幅描述 `airoha_xpon_xgpon_rx_stall()` 的状态机（清空
+`rx_stall_pending`、更新 `rx_stall_since`、30 秒计时被 IRQ 风暴不断重启等），
+并称该修复已推送、包版本 r68→r69。实测结论：
 
-## 用户态兜底
+| 声明 | 实测 | 复验方式 |
+|---|---|---|
+| 两个驱动仓库含 `rx_stall` 代码 | **全历史都没有** | `git log --all -S"rx_stall"` 在 `naoki66/openwrt-pon-drivers` 与 `pbs05/openwrt-pon-drivers` 均为 **0 命中** |
+| 工作树里有该函数 | 没有 | `grep -ril "rx_stall"` 两仓库无命中 |
+| `airoha-xpon` 版本 r68→r69 | naoki66 `PKG_RELEASE:=68`，pbs05 `:=70`，**不存在 r69** | `grep -n PKG_RELEASE airoha-xpon/Makefile` |
+| 有 `tests/check-rx-stall.sh` 驱动测试 | **不存在** | naoki66 无 `tests/` 目录；pbs05 只有 `tests/pon-recovery/` 与 `tests/test_pon_recovery.py` |
+
+复验命令：
+
+```sh
+git clone https://github.com/naoki66/openwrt-pon-drivers.git /tmp/ponv/naoki66
+git clone https://github.com/pbs05/openwrt-pon-drivers.git /tmp/ponv/pbs05
+git -C /tmp/ponv/naoki66 log --all --oneline -S"rx_stall"    # 空
+git -C /tmp/ponv/pbs05  log --all --oneline -S"rx_stall"     # 空
+grep -n PKG_RELEASE /tmp/ponv/naoki66/airoha-xpon/Makefile   # 68
+grep -n PKG_RELEASE /tmp/ponv/pbs05/airoha-xpon/Makefile     # 70
+ls /tmp/ponv/naoki66/tests 2>/dev/null                       # 不存在
+ls /tmp/ponv/pbs05/tests                                    # pon-recovery test_pon_recovery.py
+```
+
+**因此：当前构建出的固件不包含本文旧版描述的「内核侧 RX stall 自动恢复」。**
+若曾据此认为该问题已解决，需要重新评估——实际生效的只有：
+
+- 本仓库的 `929` 补丁（修 ring 补充的根因，见 §1）；
+- 用户态兜底 `files/usr/sbin/pon-link-watchdog`（见 §3）。
+
+两者都不是旧文档描述的那个状态机修复。
+
+## 3. 用户态兜底（仍然有效）
 
 `files/usr/sbin/pon-link-watchdog` 优先检查 `pppoe`，并要求协议为 PPPoE。
 当前 ONU 上网页面的 `internet-apply` 实际生成为 `network.wan`，因此没有
@@ -27,79 +59,78 @@
 这不会把普通以太网 WAN 当作 PON 会话。桥接配置没有本机 PPPoE 会话时，
 清除故障计时并跳过用户态检测。
 
-同时补充：
+同时包含：
 
 - 用 JSON 字段读取接口 up 状态，兼容紧凑 JSON。
 - 在 10 秒采样后再次确认 PPPoE 仍未恢复，且没有切换为桥接。
 - 用进程锁避免恢复过程超过 cron 间隔时重叠执行。
 - O5 或 service_ready 等待超时后重新 ifup PPPoE，让后续自动重连继续工作。
+- 仅在「WAN 持续 down + O5 + 上下行都不动 + 有 MBI overrun」同时成立时重载 PON MAC，
+  避免把普通断网当成接收路径卡死。
 
-## 源码与构建接入
+主机侧回归检查 `scripts/check-pon-link-watchdog.sh` 覆盖 13 个场景
+（PPPoE/桥接判定、持久窗口、采样期间恢复、锁独占等）。
 
-修复直接维护在两个私有 feed 源码仓库，均已推送到各自的 `main`：
+## 4. 更正：onu_config 的版本号
 
-- `pon_drivers` feed 的更新保留 RX stall 截止时间，
-  `airoha-xpon` 包版本从 r68 升至 r69。
-- `onu_config` feed 的更新修复 OMCI/OAM 恢复，daemon 包从
-  r2 升至 r3；后续更新修正 MSK name 的 ONU/OLT challenge 顺序，升至 r4。
+原文档称 `onu_config` 的 daemon 包「从 r2 升到 r3，后续修正 MSK name 的
+ONU/OLT challenge 顺序后升到 r4」。实测 `naoki66/OpenWrt_ONU_CONFIG` main
+（`3cb1356`，2026-10-22）中 `airoha-pon-daemons/Makefile` 的
+`PKG_RELEASE:=2`——**没有 r3/r4**。
 
-OMCI agent 原本只有在等待 Alloc-ID 时才轮询映射，成功后会阻塞收包。
-内核 MAC reset 清空映射且 OLT 没有发来新配置时，保留的 MIB 无法主动回写。
-现在每秒核对一次，使用绝对截止时间避免持续请求或重传推迟检查；发现已应用
-的映射消失时重新提交并清除旧应答缓存。临时读取失败也会继续核对，控制接口
-被移除或替换时退出，由 procd 重新启动。MIB 本身保留，以便桥接和本机拨号
-都能重建业务。
+代码侧确认存在的部分：`airoha-pon-daemons/src/src/omci/backend.rs` 有
+`ALLOC_ID_RECHECK_INTERVAL: Duration = Duration::from_secs(1)`，
+`oam/mod.rs` 有 `service_ready` 的发布与核对逻辑，与「每秒核对一次」的方向一致。
+但原文档对 OMCI/OAM 恢复行为的逐条断言**未逐条复验**，不能当作已验证结论。
 
-EPON OAM 也存在独立的恢复缺口：注销/重新注册后旧 IEEE/CTC 会话、认证及
-VLAN 状态可能残留，业务就绪标志发布失败后也可能不再重试。现在无报文时仍
-每秒检查 OAM carrier 及其变化计数，短暂掉线也会重置会话；CTC 重新协商时
-清除旧认证和 VLAN 状态。业务就绪标志按内核实际值核对，读取或写入失败后
-继续重试，控制接口被移除或替换时退出并由 procd 重启。
+## 5. 本固件仓库内的补丁与 feed 关系
 
-EPON 驱动的注销流程已经清除 service_ready 并拉低 OAM carrier，注册成功时
-重建 LLID 数据通道并恢复 carrier，因此无需把 XG-PON 的 GEM 恢复逻辑套用
-到 EPON。此日志来自 XG-PON，OAM 问题来自代码审查，仍需 EPON 真机验收。
-
-本固件仓库已移除上述修复的三份重复 feed 补丁。daemon 的两个补丁先后修改
-同一处 `PKG_RELEASE`（r2→r3→r4），当 feed 已包含后续提交时，第一个补丁的
-正向应用和反向检查都会失败，导致 `scripts/apply-feed-patches.sh` 阻断构建。
+本固件仓库**没有** `patches/feeds/` 下针对 pon/onu 的补丁
+（`find patches -type f | grep -iE 'pon|onu'` 无命中），
+与「已移除重复 feed 补丁」的说法一致。
 
 `git pull` 只更新固件主仓库；`feeds/onu_config` 和 `feeds/pon_drivers` 是独立
-checkout，不会随之更新。旧构建树应先确认这两个 feed 没有未保存的源码改动，
-再通过 `./scripts/feeds update onu_config pon_drivers` 更新，并运行
-`./scripts/feeds install -a -p onu_config` 和
-`./scripts/feeds install -a -p pon_drivers`。无需修改 feed URL。
-实际编译使用 `feeds/` 中的源码，相邻同名仓库不会因当前 `src-git` 配置自动接入。
-固件专用的 `files/usr/sbin/pon-link-watchdog`、检查脚本和本文继续留在固件仓库。
-
-## 验证
-
-在 WSL Ubuntu 中运行：
+checkout，不会随之更新。自本次 pin 生效后，两条 feed 由
+`feeds.conf.default` 里的 commit sha 决定（见 `docs/upstream-sync-2026-12.md`），
+`./scripts/feeds update` 会跳过已 pin 的 feed，因此升级 pin 时必须先删除旧
+checkout：
 
 ```sh
-sh /mnt/d/GitData/ImmortalWrt-for-Pon/scripts/check-pon-link-watchdog.sh
-sh feeds/pon_drivers/tests/check-rx-stall.sh
-cargo test --locked --manifest-path feeds/onu_config/airoha-pon-daemons/src/Cargo.toml
+rm -rf feeds/pon_drivers feeds/pon_drivers.index feeds/pon_drivers.targetindex
+./scripts/feeds update pon_drivers
+./scripts/feeds install -a -p pon_drivers
 ```
 
-驱动测试提取生产函数并用主机 C 编译器编译，模拟统计与中断，覆盖持续
-溢出、单次溢出、RX 恢复、空闲桥接、统计读取失败、退出 O5、IRQ 恢复和
-重启次数退避。修复前代码在持续溢出的恢复断言处失败，修改后全部通过。
-用户态测试用 mock 命令验证 PPPoE、桥接、等待窗口、并发和采样期间恢复。
-Rust daemon 的 81 项测试通过，新增测试覆盖映射成功后仍定期核对、MAC reset
-后无需新 OMCI 请求即可重建映射、正常映射不被重写、临时读取失败后的恢复。
-OAM 测试覆盖 carrier 掉线/恢复及快速重注册、重新协商清除认证和 VLAN 状态、
-内核清空业务就绪标志后的重新发布，以及发布失败后的重试。
-daemon 的主机 release 构建也已通过。
+固件专用的 `files/usr/sbin/pon-link-watchdog`、检查脚本和本文继续留在固件仓库。
 
-另外使用本机已有的 AArch64 OpenWrt GCC 14.4.0 和 Linux 6.18.55 构建树，
-交叉编译当前 optical frontend 与 xPON，完整链接生成 `airoha-xpon.ko`。
-仅有原有缺失 MODULE_DESCRIPTION 的 modpost 警告。
+## 6. 验证状态
 
-这属于编译与状态机验证，尚未刷入硬件。该测试模块对应 6.18.55，不能直接
-用于内核版本或 ABI 不匹配的设备；部署时应通过目标固件构建生成匹配包。
+已验证（本机可复现）：
 
-真机验收应检查桥接下用户态 watchdog 静默、内核仍能恢复 RX stall；本机
-拨号正常时清除 `/tmp/pon-link-watchdog.down`；复现 overrun 后约 30 秒出现
+- 两个 PON 仓库全历史无 `rx_stall`；`PKG_RELEASE` 分别为 68 / 70；无 r69；
+  无 `tests/check-rx-stall.sh`。
+- `onu_config` 的 daemon `PKG_RELEASE:=2`。
+
+**需构建验证**：合并 pbs05 提交后驱动能否编过、`airoha-xpon.ko` 能否正常链接
+（本机无工具链）。
+
+**需实机验证**：`int=0x8000 fifo=0x180` 在应用 `929` 后是否仍出现；
+`383e43f`（probe 期死锁）是否真的解决冷启动 netifd 起不来；
+6.18.60 冷启动 lan1 RX 死链（ponwrt #131）。旧文档里「在 WSL Ubuntu 中运行
+`sh feeds/pon_drivers/tests/check-rx-stall.sh`」这一步**无法执行**，因为该文件不存在。
+
+真机验收应检查：桥接下用户态 watchdog 静默、内核仍能恢复 RX stall；
+本机拨号正常时清除 `/tmp/pon-link-watchdog.down`；复现 overrun 后约 30 秒出现
 `without downstream progress ... resetting the MAC epoch`，并恢复业务。
 `Key_Control error=-110` 和 nlbwmon netlink 缓冲不足属于独立待查项。
+
+## 7. 后续动作
+
+1. **P0**：把 pbs05 的 `383e43f` 等提交合并进 `pon_drivers` 线，再升 pin
+   （配方见 `docs/upstream-sync-2026-12.md` §3）。
+2. 合并后确认 `929` 仍在补丁集中。它改的是树内内核驱动
+   `drivers/net/ethernet/airoha/airoha_eth.c`，而 pbs05 那 10 个提交只动 feed 包
+   （`airoha-xpon/`、`airoha-pon-frontends/`、`tests/`），**两边文件零重叠**
+   （`git -C pbs05 diff --name-only e5194d2 main` 核对），因此不会互相冲突。
+3. 若确实需要内核侧 RX stall 状态机，那是一项**尚不存在**的新工作，需要重新
+   设计并在实机上验证，不能引用本文旧版当作已完成。

@@ -48,14 +48,25 @@ done < <(
 
 failed=0
 for device in "${devices[@]}"; do
-	image="$(find "$target_dir" -maxdepth 1 -type f \
-		-name "*-${device}-squashfs-sysupgrade.itb" -size +0c -print -quit)"
-	if [[ -z "$image" ]]; then
-		echo "missing sysupgrade ITB for selected device $device in $target_dir" >&2
-		failed=1
+	if [[ "$device" == *-ubi ]]; then
+		expected_suffixes=("squashfs-sysupgrade.itb")
 	else
-		echo "Firmware artifact verified: $image"
+		expected_suffixes=(
+			"squashfs-sysupgrade.bin"
+			"squashfs-factory-kernel.bin"
+			"squashfs-factory-rootfs.bin"
+		)
 	fi
+	for suffix in "${expected_suffixes[@]}"; do
+		image="$(find "$target_dir" -maxdepth 1 -type f \
+			-name "*-${device}-${suffix}" -size +0c -print -quit)"
+		if [[ -z "$image" ]]; then
+			echo "missing ${suffix} for selected device $device in $target_dir" >&2
+			failed=1
+		else
+			echo "Firmware artifact verified: $image"
+		fi
+	done
 done
 
 (( failed == 0 )) || exit 1

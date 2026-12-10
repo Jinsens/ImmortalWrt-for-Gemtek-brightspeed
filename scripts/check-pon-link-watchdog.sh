@@ -3,11 +3,21 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+scratch=$(mktemp -d)
+trap 'rm -f "$scratch/down" "$scratch/events" "$scratch/sampled" "$scratch/lock/pid"; rmdir "$scratch/lock" 2>/dev/null || :; rm -rf "$scratch/sysfs"; rmdir "$scratch"' 0
+trap 'exit 1' 1 2 15
+
+# main() returns early when its interface is absent from sysfs, and this check
+# also has to run on hosts without a /sys (macOS, some CI images). Point the
+# production probes at a throwaway tree so the guard sees a present interface;
+# PON_SYSFS_ROOT is read by the production script itself, so the assertions
+# below stay exactly as strict as they are on the router.
+export PON_SYSFS_ROOT="$scratch/sysfs"
+mkdir -p "$PON_SYSFS_ROOT/class/net" "$PON_SYSFS_ROOT/kernel/debug"
+: > "$PON_SYSFS_ROOT/class/net/lo"
+
 # Load the production functions without invoking the router entry point.
 eval "$(sed '/^main "\$@"$/d' "$root/files/usr/sbin/pon-link-watchdog")"
-scratch=$(mktemp -d)
-trap 'rm -f "$scratch/down" "$scratch/events" "$scratch/sampled"; rmdir "$scratch/lock" 2>/dev/null || :; rmdir "$scratch"' 0
-trap 'exit 1' 1 2 15
 
 DEV=lo
 DOWN_STATE=$scratch/down
@@ -198,6 +208,40 @@ mkdir "$LOCK_DIR"
 (main)
 [ -d "$LOCK_DIR" ]
 [ ! -f "$scratch/sampled" ]
+grep -q 'skipping tick; another instance holds' "$scratch/events"
 no_recovery
 rmdir "$LOCK_DIR"
 printf 'PASS: another watchdog instance retains its lock and sole recovery ownership\n'
+
+reset_case
+mkdir "$LOCK_DIR"
+printf '999999\n' > "$LOCK_DIR/pid"
+(main)
+grep -q 'reclaiming stale lock left by dead pid 999999$' "$scratch/events"
+grep -q '^RECOVER$' "$scratch/events"
+[ ! -d "$LOCK_DIR" ]
+printf 'PASS: a stale lock owned by a dead PID is reclaimed\n'
+
+reset_case
+printf '5000\n' > "$DOWN_STATE"
+(main)
+[ "$(cat "$DOWN_STATE")" = 1000 ]
+[ ! -f "$scratch/sampled" ]
+no_recovery
+reset_case
+printf 'corrupt\n' > "$DOWN_STATE"
+(main)
+[ "$(cat "$DOWN_STATE")" = 1000 ]
+[ ! -f "$scratch/sampled" ]
+no_recovery
+printf 'PASS: backward clock jumps and corrupt state files re-anchor the outage window\n'
+
+mkdir -p "$PON_SYSFS_ROOT/kernel/debug/airoha-xpon-$DEV"
+printf 'rx_start_count: 1\nrx_mbi_overrun_irqs: 7\n' > "$PON_SYSFS_ROOT/kernel/debug/airoha-xpon-$DEV/line"
+parsed=$(
+	eval "$(sed '/^main "\$@"$/d' "$root/files/usr/sbin/pon-link-watchdog")"
+	DEV=lo
+	mbi_overruns
+)
+[ "$parsed" = 7 ]
+printf 'PASS: mbi_overruns reads rx_mbi_overrun_irqs from debugfs line output\n'

@@ -1,0 +1,43 @@
+From: Daniel Pawlik <pawlik.dan@gmail.com>
+Date: Mon, 7 Dec 2026 12:09:55 +1000
+Origin: https://patchwork.kernel.org/project/netdevbpf/patch/20261207120955.88611-4-gilroyscott1970@gmail.com/
+Subject: [PATCH] net: airoha: npu: skip reply copy for SET-only mailbox calls
+
+In the v1 net-next revision of the coherent NPU mailbox series, only
+callers that actually read back response payload pass a reply buffer to
+__airoha_npu_send_msg(): WLAN GET callers already do so, and among PPE
+helpers only airoha_npu_ppe_stats_setup() reads npu_stats_addr back.
+
+Pass NULL/0 in the airoha_npu_send_msg() wrapper so SET-only commands --
+notably the two mailbox transactions per flow in
+airoha_npu_foe_commit_entry() under spin_lock_bh() -- avoid unnecessary
+uncached coherent DMA readbacks.
+
+Signed-off-by: Daniel Pawlik <pawlik.dan@gmail.com>
+---
+ drivers/net/ethernet/airoha/airoha_npu.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -234,7 +234,7 @@ static int __airoha_npu_send_msg(struct
+ static int airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
+ 			       void *data, int len)
+ {
+-	return __airoha_npu_send_msg(npu, func_id, data, len, data, len);
++	return __airoha_npu_send_msg(npu, func_id, data, len, NULL, 0);
+ }
+ 
+ static int airoha_npu_load_firmware(struct device *dev, void __iomem *addr,
+@@ -485,8 +485,9 @@ static int airoha_npu_ppe_stats_setup(st
+ 	ppe_data->func_id = PPE_FUNC_SET_WAIT_FLOW_STATS_SETUP;
+ 	ppe_data->stats_info.foe_stats_addr = foe_stats_addr;
+ 
+-	err = airoha_npu_send_msg(npu, NPU_FUNC_PPE, ppe_data,
+-				  sizeof(*ppe_data));
++	err = __airoha_npu_send_msg(npu, NPU_FUNC_PPE, ppe_data,
++				    sizeof(*ppe_data), ppe_data,
++				    sizeof(*ppe_data));
+ 	if (err)
+ 		goto out;
+ 

@@ -1,0 +1,57 @@
+From: Faliang Wang <faliang.wang@airoha.com>
+Date: Mon, 30 Nov 2026 03:41:05 +0000
+Origin: https://patchwork.kernel.org/project/netdevbpf/patch/20261130034106.869059-2-faliang.wang@airoha.com/
+Subject: [PATCH] net: airoha: npu: fix mailbox doorbell notification ordering
+
+In Airoha EN7581/AN7581 NPU mailbox hardware, incrementing
+REG_CR_MBQ0_CTRL(2) notifies the NPU core that a new message is ready,
+while REG_CR_MBQ0_CTRL(3) supplies the function ID and WAIT_RSP flag
+and receives MBOX_MSG_DONE on completion.
+
+__airoha_npu_send_msg() updated CTRL(2) before writing CTRL(3), letting
+the NPU observe stale command metadata or assert MBOX_MSG_DONE before
+the host write to CTRL(3) clears it back to zero, causing sporadic
+100 ms atomic-context mailbox timeouts (-ETIMEDOUT).
+
+Write CTRL(3) before incrementing the CTRL(2) doorbell counter, and
+bracket the coherent bounce buffer accesses with dma_wmb() / dma_rmb().
+
+Adapted onto the repository's coherent mailbox bounce buffer (924) and
+mailbox statistics counters (9996).
+
+Signed-off-by: Faliang Wang <faliang.wang@airoha.com>
+---
+ drivers/net/ethernet/airoha/airoha_npu.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -195,13 +195,14 @@ static int __airoha_npu_send_msg(struct
+ 	spin_lock_bh(&core->lock);
+ 
+ 	memcpy(core->buf, data, len);
++	dma_wmb();
+ 
+ 	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0) + offset, core->addr);
+ 	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(1) + offset, len);
+-	regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, &val);
+-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, val + 1);
+ 	val = FIELD_PREP(MBOX_MSG_FUNC_ID, func_id) | MBOX_MSG_WAIT_RSP;
+ 	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(3) + offset, val);
++	regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, &val);
++	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, val + 1);
+ 
+ 	ret = regmap_read_poll_timeout_atomic(npu->regmap,
+ 					      REG_CR_MBQ0_CTRL(3) + offset,
+@@ -211,8 +212,10 @@ static int __airoha_npu_send_msg(struct
+ 		ret = -EINVAL;
+ 
+ 	/* Copy the trailing reply_len bytes of the response. */
+-	if (!ret && reply)
++	if (!ret && reply) {
++		dma_rmb();
+ 		memcpy(reply, core->buf + len - reply_len, reply_len);
++	}
+ 
+ 	spin_unlock_bh(&core->lock);
+ 

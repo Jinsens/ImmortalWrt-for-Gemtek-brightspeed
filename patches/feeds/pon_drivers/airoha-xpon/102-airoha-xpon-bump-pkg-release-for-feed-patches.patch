@@ -1,0 +1,51 @@
+From 0189874e01c605947fc47456ac39362e409a179f Mon Sep 17 00:00:00 2001
+From: ImmortalWrt-for-Gemtek-brightspeed <noreply@localhost>
+Date: Sat, 5 Dec 2026 02:06:44 +0800
+Subject: [PATCH] airoha-xpon: bump PKG_RELEASE for the carried feed patches
+
+The feed patches under patches/feeds/pon_drivers/ change airoha-xpon
+sources without changing the pinned feed commit, so PKG_RELEASE has to
+move or the package version string stays identical and a warm build_dir
+keeps the old object files.
+
+Numbering: 72 (71 carried 383e43f above max(naoki66 68, pbs05 70);
+72 adds 101-airoha-xpon-recover-mbi-rx-overrun-and-expose-debugfs).
+
+This is deliberate, not an off-by-one. The two upstream lines have forked
+and both keep counting from their own base:
+
+  - the pinned naoki66 line is at 68;
+  - pbs05 reached 70 (2789b97 took airoha-xpon 68->69 together with the
+    EPON burst-recovery series, e81133b took it 69->70).
+
+This tree carries 383e43f plus local O5 MBI overrun storm recovery and
+debugfs overrun exports on top of naoki66 r68; it is NOT pbs05 r70 and must not
+reuse that number: two different trees answering to the same version is
+exactly what makes a bug report ambiguous. Jumping past both keeps the
+number monotonic on either side and leaves 69/70 meaning what they mean
+upstream.
+
+Bump this again whenever a patch in this directory changes airoha-xpon
+sources, and once more if the feed pin itself moves.
+
+Origin: repository-local bookkeeping, no upstream commit.
+---
+ airoha-xpon/Makefile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/airoha-xpon/Makefile b/airoha-xpon/Makefile
+index e2ed510..f34b34e 100644
+--- a/airoha-xpon/Makefile
++++ b/airoha-xpon/Makefile
+@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
+ include $(INCLUDE_DIR)/kernel.mk
+ 
+ PKG_NAME:=airoha-xpon
+-PKG_RELEASE:=68
++PKG_RELEASE:=72
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ include $(INCLUDE_DIR)/package.mk
+-- 
+2.54.0
+

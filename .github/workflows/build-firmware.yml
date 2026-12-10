@@ -74,6 +74,12 @@ jobs:
           sudo apt update
           sudo apt install -y build-essential clang gcc g++ binutils bzip2 gawk gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip wget xsltproc zlib1g-dev file which perl sed make
 
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android /usr/local/share/boost
+          df -h
+
       - name: Install feeds
         run: |
           ./scripts/feeds update -a
@@ -128,7 +134,7 @@ jobs:
       - name: Build Firmware
         shell: bash
         run: |
-          make -j2 world BUILD_LOG=1 2>&1 | tee build.log
+          make -j$(nproc) world BUILD_LOG=1 2>&1 | tee build.log
 
       - name: Verbose retry on build failure
         if: failure()
@@ -185,6 +191,7 @@ jobs:
             build-verbose.log
             logs/
             bin/targets/airoha/an7581/*.itb
+            bin/targets/airoha/an7581/*.bin
             bin/targets/airoha/an7581/*manifest
             bin/targets/airoha/an7581/config.buildinfo
             bin/targets/airoha/an7581/feeds.buildinfo
@@ -201,7 +208,7 @@ jobs:
         run: |
           cd bin/targets/airoha/an7581
           shopt -s nullglob
-          images=(*.itb)
+          images=(*.itb *.bin)
           manifests=(*manifest)
           (( ${#images[@]} && ${#manifests[@]} )) || {
             echo "Missing firmware images or package manifests" >&2
@@ -210,6 +217,12 @@ jobs:
           for image in "${images[@]}"; do
             if [[ "$image" == *-squashfs-sysupgrade.itb ]]; then
               manifest="${image%-squashfs-sysupgrade.itb}.manifest"
+              [[ -s "$manifest" ]] || {
+                echo "Missing manifest for $image: $manifest" >&2
+                exit 1
+              }
+            elif [[ "$image" == *-squashfs-sysupgrade.bin ]]; then
+              manifest="${image%-squashfs-sysupgrade.bin}.manifest"
               [[ -s "$manifest" ]] || {
                 echo "Missing manifest for $image: $manifest" >&2
                 exit 1
@@ -258,6 +271,7 @@ jobs:
           prerelease: ${{ github.event.inputs.release_type == 'prerelease' }}
           files: |
             bin/targets/airoha/an7581/*.itb
+            bin/targets/airoha/an7581/*.bin
             bin/targets/airoha/an7581/*manifest
             bin/targets/airoha/an7581/config.buildinfo
             bin/targets/airoha/an7581/feeds.buildinfo

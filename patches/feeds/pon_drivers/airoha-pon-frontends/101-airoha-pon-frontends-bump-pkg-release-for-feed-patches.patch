@@ -1,0 +1,26 @@
+From: ImmortalWrt-for-Gemtek-brightspeed <noreply@localhost>
+Date: Thu, 10 Dec 2026 18:57:00 +0800
+Origin: repository-local bookkeeping, no upstream commit.
+Subject: [PATCH] airoha-pon-frontends: bump PKG_RELEASE for carried feed patches
+
+Bump airoha-pon-frontends PKG_RELEASE from naoki66's 12 to 14 after
+adding 100-airoha-en7572-use-calibrated-bob-profile.patch, skipping
+pbs05's 13 (2789b97) so the package version stays unambiguous and
+monotonic against both forked lines.
+
+---
+ airoha-pon-frontends/Makefile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/airoha-pon-frontends/Makefile b/airoha-pon-frontends/Makefile
+--- a/airoha-pon-frontends/Makefile
++++ b/airoha-pon-frontends/Makefile
+@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
+ include $(INCLUDE_DIR)/kernel.mk
+ 
+ PKG_NAME:=airoha-pon-frontends
+-PKG_RELEASE:=12
++PKG_RELEASE:=14
+ PKG_LICENSE:=GPL-2.0-only
+ 
+ include $(INCLUDE_DIR)/package.mk

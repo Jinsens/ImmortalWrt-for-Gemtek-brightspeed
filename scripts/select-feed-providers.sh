@@ -39,6 +39,7 @@ cd "$(cd "$(dirname "$0")" && pwd)/.." || exit 1
 # other feed.
 preferred_feeds=(
 	helloworld
+	mosdns
 )
 
 # Packages that a preferred feed also ships but that must keep the other

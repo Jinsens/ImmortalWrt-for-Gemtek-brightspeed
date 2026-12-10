@@ -9,6 +9,9 @@
 *.uc text eol=lf
 *.json text eol=lf
 package/base-files/files/bin/config_generate text eol=lf
+files/usr/sbin/* text eol=lf
+files/etc/uci-defaults/* text eol=lf
+target/linux/airoha/**/base-files/etc/uci-defaults/* text eol=lf
 
 # lucky package: enforce LF for init/config/scripts
 package/lucky/** text eol=lf

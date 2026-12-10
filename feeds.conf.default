@@ -5,6 +5,71 @@
 # source. Its packages are still installed into the image, but the feed name
 # is omitted from /etc/apk/repositories.d/distfeeds.list so `apk update`
 # does not request a missing packages.adb.
+#
+# ---------------------------------------------------------------------------
+# Pinning policy
+# ---------------------------------------------------------------------------
+# The three airoha-specific feeds below are pinned to an exact commit; every
+# other feed tracks its branch. The split is deliberate:
+#
+#   * Pinned (app_airoha, pon_drivers, onu_config) -- these carry the code this
+#     image is built around, they are small, single-maintainer repositories
+#     whose main branch moves without review, and a silent push there changes
+#     what a released image contains. Pinning makes a build reproducible from
+#     the tree alone: the same commit of this repository always produces the
+#     same feed content, and an upstream change can only enter through a
+#     reviewed bump of the pin below.
+#
+#   * Unpinned (packages, luci, routing, telephony, argon, easytier,
+#     helloworld, pushbot, ac_agent) -- immortalwrt/openwrt feed mirrors that
+#     must keep tracking their branches. .github/workflows/sync-upstream.yml
+#     merges immortalwrt/immortalwrt into this tree on a schedule; pinning
+#     those feeds would freeze the package set and make that merge flow
+#     meaningless (the merged tree would still build the old packages).
+#
+# ---------------------------------------------------------------------------
+# Pin syntax: '^' for a commit, NOT ';'
+# ---------------------------------------------------------------------------
+# scripts/feeds splits the source spec twice:
+#     my ($base_branch, $branch) = split(/;/, $src, 2);
+#     my ($base_commit, $commit) = split(/\^/, $src, 2);
+# so `URL;branch` selects a branch and `URL^commit` selects a commit. Writing
+# `URL;<sha>` would be read as a *branch* named after the sha and fail with
+# "fatal: Remote branch <sha> not found in upstream origin" (git clone
+# --branch only accepts branch and tag names). With '^', scripts/feeds runs
+# `git clone --depth 1 URL DIR && git fetch --depth=1 origin SHA &&
+# git checkout SHA`, and on later runs it skips the feed entirely ("in case
+# git hash has been provided don't update the feed") -- which is exactly the
+# reproducibility we want.
+#
+# ---------------------------------------------------------------------------
+# How to bump a pin
+# ---------------------------------------------------------------------------
+#   1. Inspect what would come in:
+#        git ls-remote --heads https://github.com/naoki66/openwrt-pon-drivers.git
+#        git clone https://github.com/naoki66/openwrt-pon-drivers.git /tmp/pon
+#        git -C /tmp/pon log --oneline <old-sha>..<new-sha>
+#   2. Update the sha in this file (see docs/upstream-sync-2026-12.md for the
+#      cross-repository cherry-pick recipe when the two PON repos have forked).
+#   3. Validate the pin resolves:
+#        bash .github/scripts/check-feed-pins.sh
+#   4. Refresh the checkout and rebuild. A pinned feed is not updated by
+#      `./scripts/feeds update -a`, so remove the stale checkout first:
+#        rm -rf feeds/<name> feeds/<name>.index feeds/<name>.targetindex
+#        ./scripts/feeds update <name>
+#        ./scripts/feeds install -a -p <name>
+#   5. Build and test on hardware before releasing -- the pins are only as
+#      good as the commit they point at.
+#
+# Current pins and why (see docs/upstream-sync-2026-12.md for the full state):
+#   app_airoha  9263b4a6  naoki66/luci-app-airoha main
+#   pon_drivers e19bde08  naoki66/openwrt-pon-drivers main, airoha-xpon
+#                         PKG_RELEASE=68. NOTE: this line has forked from
+#                         pbs05/openwrt-pon-drivers (PKG_RELEASE=70); it is not
+#                         a fast-forward of it and does not contain the
+#                         deferred-probe deadlock fix 383e43f.
+#   onu_config  3cb13560  naoki66/OpenWrt_ONU_CONFIG main, airoha-pon-daemons
+#                         PKG_RELEASE=2
 src-git packages https://github.com/immortalwrt/packages.git
 # luci-theme-argon from jerrykuku, tracking the default branch so
 # `./scripts/feeds update -a` always pulls the latest theme instead of being
@@ -18,9 +83,9 @@ src-git luci https://github.com/immortalwrt/luci.git
 src-git routing https://github.com/openwrt/routing.git
 src-git telephony https://github.com/openwrt/telephony.git
 #src-git video https://github.com/openwrt/video.git
-src-git app_airoha https://github.com/naoki66/luci-app-airoha.git
-src-git pon_drivers https://github.com/naoki66/openwrt-pon-drivers.git
-src-git onu_config https://github.com/naoki66/OpenWrt_ONU_CONFIG.git
+src-git app_airoha https://github.com/naoki66/luci-app-airoha.git^9263b4a64c5a76e51e9cafc88b5df432feec5ed4
+src-git pon_drivers https://github.com/naoki66/openwrt-pon-drivers.git^e19bde08ac3f3218a783f22165d9a5ded06046d2
+src-git onu_config https://github.com/naoki66/OpenWrt_ONU_CONFIG.git^3cb13560459f1d51136dac662baa1f399028b2b4
 #src-git targets https://github.com/openwrt/targets.git
 #src-git oldpackages http://git.openwrt.org/packages.git
 #src-link custom /usr/src/openwrt/custom-feed
@@ -28,3 +93,4 @@ src-git easytier https://github.com/EasyTier/luci-app-easytier.git;main
 src-git helloworld https://github.com/fw876/helloworld.git;dev
 src-git --directory=luci-app-pushbot pushbot https://github.com/naoki66/luci-app-pushbot.git
 src-git --root=deploy/openwrt ac_agent https://github.com/naoki66/OpenWrt_AC-Controller.git
+src-git mosdns https://github.com/sbwml/luci-app-mosdns.git;v5

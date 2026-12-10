@@ -1,0 +1,31 @@
+From: Enceka <enceka@yeah.net>
+Origin: https://github.com/pbs05/ponwrt/pull/140
+Subject: [PATCH] net: airoha: reset cached state before rebinding a flow
+
+airoha_ppe_foe_flow_entry_update() copies the hardware entry's ib1 word
+back into e->data.ib1 when refreshing idle timestamps. If the hardware
+entry has transitioned out of BIND (for example to FIN), a subsequent
+learning event that matches the retained software flow template commits
+the stale non-BIND state instead of re-binding hardware offload.
+
+Force AIROHA_FOE_IB1_BIND_STATE back to AIROHA_FOE_STATE_BIND right
+before calling airoha_ppe_foe_commit_entry() in
+airoha_ppe_foe_insert_entry(). Flow deletion still writes INVALID on its
+own teardown path.
+
+---
+ drivers/net/ethernet/airoha/airoha_ppe.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1720,6 +1720,9 @@ static void airoha_ppe_foe_insert_entry(
+ 		    !airoha_ppe_foe_compare_entry(e, hwe))
+ 			continue;
+ 
++		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
++		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
++					 AIROHA_FOE_STATE_BIND);
+ 		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
+ 		commit_done = true;
+ 		e->hash = hash;

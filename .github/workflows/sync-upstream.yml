@@ -1,5 +1,23 @@
 name: Sync Upstream ImmortalWrt
 
+# Merge immortalwrt/immortalwrt into the default branch through a pull request.
+#
+# Two problems are fixed here relative to the previous revision:
+#
+# 1. The default branch of this repository is `master`, but the job used to run
+#    `git checkout --force -B main origin/main` / `git push origin HEAD:main`.
+#    Combined with `set -euo pipefail` that made every single run fail with
+#    exit 128 ("pathspec 'origin/main' did not match"), so upstream was never
+#    actually synced and the breakage stayed silent for months.  Every branch
+#    name below is `master`; if the default branch is ever renamed, update
+#    DEFAULT_BRANCH and the guard step reports the mismatch explicitly.
+#
+# 2. The job used to `--no-ff` merge upstream and push straight to the default
+#    branch with no review and no build validation.  It now pushes the merge to
+#    a rolling `sync/upstream` branch and opens (or updates) a pull request, so
+#    the merge is reviewed and can be build-tested before it lands.  Nothing
+#    reaches `master` without that review.
+
 on:
   schedule:
     - cron: '0 19 */3 * *'
@@ -11,6 +29,13 @@ concurrency:
 
 permissions:
   contents: write
+  pull-requests: write
+
+env:
+  # Default branch of this repository (not `main`).
+  DEFAULT_BRANCH: master
+  # Rolling branch that carries the upstream merge until it is reviewed.
+  SYNC_BRANCH: sync/upstream
 
 jobs:
   sync-upstream:
@@ -21,10 +46,10 @@ jobs:
       # Persistent clone owned by this job. It only ever holds tracked sources;
       # the build artifacts of this repo live in a separate tree, so nothing
       # generated can reach the sync commit.
-      SYNC_DIR: /home/alex/ci/sync-main
+      SYNC_DIR: /home/alex/ci/sync-master
       UPSTREAM_URL: https://github.com/immortalwrt/immortalwrt.git
     steps:
-      - name: Sync upstream master into main
+      - name: Prepare the sync clone
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -43,27 +68,135 @@ jobs:
           cd "$SYNC_DIR"
           git remote set-url origin "$REPO_URL"
           ghgit fetch --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          git checkout --force -B main origin/main
-          git reset --hard origin/main
+
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/$DEFAULT_BRANCH" >/dev/null; then
+            echo "::error::The remote has no branch '$DEFAULT_BRANCH'; the default branch was renamed. Update DEFAULT_BRANCH in .github/workflows/sync-upstream.yml."
+            echo "Branches on origin:"
+            git branch --remotes --list 'origin/*' || true
+            exit 1
+          fi
+
+          git checkout --force -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+          git reset --hard "origin/$DEFAULT_BRANCH"
           git clean -ffdxq
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
+
+      - name: Merge upstream master
+        id: merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$SYNC_DIR"
 
           git remote add upstream "$UPSTREAM_URL" 2>/dev/null ||
             git remote set-url upstream "$UPSTREAM_URL"
           git fetch --no-tags upstream master
 
           if git merge-base --is-ancestor upstream/master HEAD; then
-            echo "No upstream updates (main $(git rev-parse --short HEAD), upstream $(git rev-parse --short upstream/master))"
+            echo "No upstream updates ($DEFAULT_BRANCH $(git rev-parse --short HEAD), upstream $(git rev-parse --short upstream/master))"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          echo "== merging upstream/master $(git rev-parse --short upstream/master) into main $(git rev-parse --short HEAD)"
-          if ! git merge --no-ff --no-edit -m "Merge upstream immortalwrt/immortalwrt into main" upstream/master; then
-            echo "::error::Merge conflicts need manual resolution"
-            git diff --name-only --diff-filter=U
+          echo "== merging upstream/master $(git rev-parse --short upstream/master) into $DEFAULT_BRANCH $(git rev-parse --short HEAD) =="
+          if ! git merge --no-ff --no-edit \
+            -m "Merge upstream immortalwrt/immortalwrt into $DEFAULT_BRANCH" \
+            upstream/master; then
+            echo "::error::Upstream merge conflicts need manual resolution; nothing was pushed."
+            echo "== conflicting paths =="
+            git diff --name-only --diff-filter=U || true
+            {
+              echo "### Upstream merge conflicts"
+              echo
+              echo "Nothing was pushed. Resolve these paths against upstream/master locally:"
+              echo
+              echo '```'
+              git diff --name-only --diff-filter=U || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-          echo "== pushing $(git rev-parse --short HEAD) to main =="
-          ghgit push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "upstream_commit=$(git rev-parse --short upstream/master)" >> "$GITHUB_OUTPUT"
+          echo "merge_commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Push the merge and open a pull request
+        if: steps.merge.outputs.changed == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_COMMIT: ${{ steps.merge.outputs.upstream_commit }}
+          MERGE_COMMIT: ${{ steps.merge.outputs.merge_commit }}
+        run: |
+          set -euo pipefail
+          cd "$SYNC_DIR"
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          ghgit() { git -c "http.https://github.com/.extraheader=$AUTH" "$@"; }
+
+          # JSON string escaping for a text blob we generate ourselves (no
+          # untrusted input): backslashes, quotes, and newlines only.
+          json_escape() {
+            printf '%s' "$1" |
+              sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
+              sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g'
+          }
+
+          echo "== pushing $MERGE_COMMIT to $SYNC_BRANCH =="
+          ghgit push --force-with-lease origin "HEAD:refs/heads/$SYNC_BRANCH"
+
+          body=$(printf '%s\n' \
+            "Automated merge of [immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt) \`master\` into this repository's \`$DEFAULT_BRANCH\`." \
+            "" \
+            "Upstream commit: \`$UPSTREAM_COMMIT\`  " \
+            "Merge commit: \`$MERGE_COMMIT\`" \
+            "" \
+            "**Do not merge before a build passes.** \`pr-static-check\` only covers the static checks; the firmware workflow is the real validation of this merge." \
+            "" \
+            "Re-running the sync job force-updates this branch and keeps this pull request open.")
+
+          payload=$(printf '{"title":"%s","head":"%s:%s","base":"%s","body":"%s"}' \
+            "Sync upstream immortalwrt/immortalwrt" \
+            "$GITHUB_REPOSITORY_OWNER" "$SYNC_BRANCH" "$DEFAULT_BRANCH" \
+            "$(json_escape "$body")")
+
+          # POST /pulls answers 201 when it opens the PR and 422 when one is
+          # already open for this head branch (the force-push above then carried
+          # the new merge into it). Anything else is a real failure and must be
+          # loud rather than leaving the merge pushed but unreviewable.
+          code=$(curl -sS -o /tmp/sync-pr.json -w '%{http_code}' \
+            -X POST \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls" \
+            -d "$payload" || echo 000)
+
+          case "$code" in
+          201)
+            echo "Opened a pull request for $SYNC_BRANCH -> $DEFAULT_BRANCH."
+            ;;
+          422)
+            echo "A pull request for $SYNC_BRANCH is already open; it now carries the new merge."
+            ;;
+          *)
+            echo "::error::Pushing $SYNC_BRANCH succeeded but opening the pull request failed (HTTP $code)."
+            cat /tmp/sync-pr.json || true
+            exit 1
+            ;;
+          esac
+
+      - name: Report a failed sync
+        if: failure()
+        shell: bash
+        run: |
+          # The old revision failed silently every three days, which is how the
+          # main/master mismatch went unnoticed. Make any failure visible in the
+          # run summary as well as in the annotation above.
+          {
+            echo "### Upstream sync failed"
+            echo
+            echo "Job \`$GITHUB_JOB\` failed; see the annotated steps above for the reason."
+            echo "Nothing was pushed to \`$DEFAULT_BRANCH\`."
+          } >> "$GITHUB_STEP_SUMMARY"

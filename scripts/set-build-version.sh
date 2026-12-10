@@ -21,12 +21,11 @@
 #   4. 沿用 config 里现有 CONFIG_VERSION_DIST 的设备名后缀
 #      （如 "ImmortalWrt naoki66 XG-040G-MD" -> "XG-040G-MD"），
 #      保证种子 config 里手写的设备名仍能推导出默认主机名。
-# 归一化：先剥厂牌前缀（gemtek_/nokia_）与 -ubi 后缀，再查已知设备别名表
+# 归一化：先剥厂牌前缀（nokia_）与 -ubi 后缀，再查已知设备别名表
 # known_device_model；查不到时退化为大写原样输出。新增设备只需在别名表加一行。
 #
 # 默认主机名（LuCI: 系统 -> 系统 -> 主机名）：
-#   写入 CONFIG_TARGET_HOSTNAME，取简约化设备名
-#   （XG2010G / XR1710G / XG-040G-MD / XG-040G-TF ...）。
+#   写入 CONFIG_TARGET_HOSTNAME，取简约化设备名（如 XG-040G-MD）。
 #   该符号由 package/base-files/image-config.in 定义，package/base-files 安装时
 #   据此改写 bin/config_generate，首次启动生成 /etc/config/system 即使用该值。
 #   留空表示保持内置默认（ImmortalWrt）。
@@ -35,7 +34,7 @@
 #   VERSION_DIST            发行版名（默认 "ImmortalWrt naoki66 <设备型号>"，用于页脚等
 #                           展示；固件文件名会自动去掉型号后缀，避免重复）
 #   VERSION_PRODUCT         设备产品名（默认取识别到的设备型号，写入 os-release）
-#   DEVICE_HOSTNAME         默认主机名（默认取识别到的设备型号，如 XR1710G）
+#   DEVICE_HOSTNAME         默认主机名（默认取识别到的设备型号，如 XG-040G-MD）
 #   BUILD_TZ                日期时区（默认 Asia/Shanghai）
 #   BUILD_DATE / BUILD_TIME 构建日期 YYYYMMDD（默认取当前时间）
 #   REPO_COMMIT / UPSTREAM_COMMIT / BUILD_ID  手动指定 commit / 构建号
@@ -49,11 +48,9 @@ set -euo pipefail
 config_file="${1:-.config}"
 
 # 已知设备别名表：profile 设备名（已剥厂牌前缀与 -ubi 后缀）-> 对外显示的设备型号。
-# 例：gemtek_xg2010g-ubi -> XG2010G；nokia_xg-040g-md-ubi -> XG-040G-MD
+# 例：nokia_xg-040g-md-ubi -> XG-040G-MD
 known_device_model() {
 	case "$1" in
-		xg2010g)    printf 'XG2010G' ;;
-		xr1710g)    printf 'XR1710G' ;;
 		xg-040g-md) printf 'XG-040G-MD' ;;
 		xg-040g-tf) printf 'XG-040G-TF' ;;
 		xg-040g-mf) printf 'XG-040G-MF' ;;
@@ -61,11 +58,10 @@ known_device_model() {
 	esac
 }
 
-# 归一化设备名：剥厂牌前缀（gemtek_/nokia_）与 -ubi 后缀，再查别名表；
+# 归一化设备名：剥厂牌前缀（nokia_）与 -ubi 后缀，再查别名表；
 # 别名表没有时退化为大写原样输出，兼容后续新增设备。
 normalize_device_model() {
 	local slug="$1"
-	slug="${slug#gemtek_}"
 	slug="${slug#nokia_}"
 	slug="${slug%-ubi}"
 	known_device_model "$slug" && return 0

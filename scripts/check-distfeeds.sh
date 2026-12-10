@@ -163,7 +163,7 @@ all:
 	\$(call FeedSourcesAppendAPK,\$(OUT_APK))
 EOF
 	make -C "$tmp" -f "$tmp/$mode.mk" all >/dev/null
-	for blocked in app_airoha easytier glass helloworld luci_app_bandix onu_config openwrt_bandix pon_drivers pon_userspace pushbot; do
+	for blocked in app_airoha easytier glass helloworld luci_app_bandix mosdns onu_config openwrt_bandix pon_drivers pon_userspace pushbot; do
 		if grep -q "/${blocked}/" "$tmp/$mode.apk"; then
 			echo "check-distfeeds: $cfg still lists build-only feed $blocked" >&2
 			cat "$tmp/$mode.apk" >&2

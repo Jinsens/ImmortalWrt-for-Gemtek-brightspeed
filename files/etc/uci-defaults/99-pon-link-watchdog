@@ -9,8 +9,11 @@ CRON_LINE='*/2 * * * * /usr/sbin/pon-link-watchdog'
 mkdir -p /etc/crontabs
 touch /etc/crontabs/root
 
-grep -qF 'pon-link-watchdog' /etc/crontabs/root 2>/dev/null || \
-	echo "$CRON_LINE" >> /etc/crontabs/root
+if ! grep -qxF "$CRON_LINE" /etc/crontabs/root 2>/dev/null; then
+	sed -i '/^[[:space:]]*#.*pon-link-watchdog/d' /etc/crontabs/root
+	grep -qF '/usr/sbin/pon-link-watchdog' /etc/crontabs/root 2>/dev/null || \
+		echo "$CRON_LINE" >> /etc/crontabs/root
+fi
 
 if [ -x /etc/init.d/cron ]; then
 	/etc/init.d/cron enable

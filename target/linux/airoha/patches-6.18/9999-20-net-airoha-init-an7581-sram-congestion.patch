@@ -1,0 +1,119 @@
+From: HG development <hg@localhost>
+Origin: https://github.com/pbs05/ponwrt/pull/140
+Subject: [PATCH] net: airoha: initialize AN7581 16K SRAM congestion thresholds
+
+airoha_qdma_hw_init() enables TXQ_CNGST_DROP_EN and TXQ_CNGST_DEI_DROP_EN
+without programming the dynamic total/channel/queue thresholds. On AN7581
+boards such as Nokia XG-040G-MD, both QDMA0 (LAN, 32 MiB / 2 KiB) and
+QDMA1 (WAN, 16 MiB / 1 KiB) operate in 16K (0x4000) SRAM descriptor mode
+while keeping tiny inherited reset defaults (channel/queue min 22/2),
+which triggers premature hardware forwarding drops on 2.5G-to-1G bursts
+(ponwrt #63).
+
+Program the live-verified AN7581DT (Nokia XG-040G-MD/MC, BoardID
+XG040GMC2P5G) dynamic threshold profile read directly from running stock
+hardware registers on both QDMA0 (0x1fb550a0..0x1fb550dc) and QDMA1
+(0x1fb570a0..0x1fb570dc):
+  - total:   0x3999 / 0x3000 (90% / 75% of 16K, preserving 1,639 desc
+             free-list headroom instead of only 16 desc with 0x3ff0/0x3f00)
+  - channel: 0x3999 / 0x0400 (90% / 1,024 desc)
+  - queue:   0x2000 / 0x0020 (8,192 / 32 desc)
+  - DEI:     half-scale (0x1ccc/0x1800, 0x1ccc/0x0200, 0x1000/0x0010)
+  - trigger: REG_TXQ_CNGST_CFG = 0xe00700fa (DROP|DEI_DROP|DYN,
+             config/packet/250 us time triggers)
+
+Strictly gated on AN7581 and LMGR SRAM mode with 0x4000 descriptors so
+other configurations stay untouched.
+
+Signed-off-by: HG development <hg@localhost>
+---
+ drivers/net/ethernet/airoha/airoha_eth.c  | 47 +++++++++++++++++++++++
+ drivers/net/ethernet/airoha/airoha_regs.h | 14 ++++++
+ 2 files changed, 61 insertions(+)
+
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1732,6 +1732,52 @@ static int airoha_qdma_init_hfwd_queues(
+ 				 REG_LMGR_INIT_CFG);
+ }
+ 
++static void airoha_qdma_init_sram_congestion(struct airoha_qdma *qdma)
++{
++	struct airoha_cngst_thr {
++		u32 normal_reg;
++		u32 dei_reg;
++		u16 max;
++		u16 min;
++	};
++	static const struct airoha_cngst_thr thresholds[] = {
++		{ REG_TXQ_DYN_TOTAL_THR, REG_TXQ_DEI_TOTAL_THR, 0x3999, 0x3000 },
++		{ REG_TXQ_DYN_CHAN_THR, REG_TXQ_DEI_CHAN_THR, 0x3999, 0x0400 },
++		{ REG_TXQ_DYN_QUEUE_THR, REG_TXQ_DEI_QUEUE_THR, 0x2000, 0x0020 },
++	};
++	u32 cfg, mask;
++	size_t i;
++
++	if (!airoha_is_7581(qdma->eth))
++		return;
++
++	if (qdma != &qdma->eth->qdma[0] && qdma != &qdma->eth->qdma[1])
++		return;
++
++	cfg = airoha_qdma_rr(qdma, REG_LMGR_INIT_CFG);
++	mask = LMGR_SRAM_MODE_MASK | HW_FWD_DESC_NUM_MASK;
++	if ((cfg & mask) != (LMGR_SRAM_MODE_MASK |
++			     FIELD_PREP(HW_FWD_DESC_NUM_MASK, 0x4000)))
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(thresholds); i++) {
++		airoha_qdma_wr(qdma, thresholds[i].normal_reg,
++			       FIELD_PREP(TXQ_CNGST_MAX_THR_MASK, thresholds[i].max) |
++			       FIELD_PREP(TXQ_CNGST_MIN_THR_MASK, thresholds[i].min));
++		airoha_qdma_wr(qdma, thresholds[i].dei_reg,
++			       FIELD_PREP(TXQ_CNGST_MAX_THR_MASK, thresholds[i].max >> 1) |
++			       FIELD_PREP(TXQ_CNGST_MIN_THR_MASK, thresholds[i].min >> 1));
++	}
++
++	mask = TXQ_CNGST_DYN_EN | TXQ_CNGST_CFG_TRIGGER |
++	       TXQ_CNGST_PACKET_TRIGGER | TXQ_CNGST_TIME_TRIGGER |
++	       TXQ_CNGST_TICKSEL_MASK;
++	cfg = TXQ_CNGST_DYN_EN | TXQ_CNGST_CFG_TRIGGER |
++	      TXQ_CNGST_PACKET_TRIGGER | TXQ_CNGST_TIME_TRIGGER |
++	      FIELD_PREP(TXQ_CNGST_TICKSEL_MASK, 250);
++	airoha_qdma_rmw(qdma, REG_TXQ_CNGST_CFG, mask, cfg);
++}
++
+ static void airoha_qdma_init_qos(struct airoha_qdma *qdma)
+ {
+ 	airoha_qdma_clear(qdma, REG_TXWRR_MODE_CFG, TWRR_WEIGHT_SCALE_MASK);
+@@ -1850,6 +1896,7 @@ static int airoha_qdma_hw_init(struct ai
+ 		       FIELD_PREP(GLOBAL_CFG_MAX_ISSUE_NUM_MASK, 2));
+ 
+ 	airoha_qdma_init_qos(qdma);
++	airoha_qdma_init_sram_congestion(qdma);
+ 
+ 	/* disable qdma rx delay interrupt */
+ 	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -865,6 +865,20 @@
+ #define REG_TXQ_CNGST_CFG		0x10a0
+ #define TXQ_CNGST_DROP_EN		BIT(31)
+ #define TXQ_CNGST_DEI_DROP_EN		BIT(30)
++#define TXQ_CNGST_DYN_EN		BIT(29)
++#define TXQ_CNGST_CFG_TRIGGER		BIT(18)
++#define TXQ_CNGST_PACKET_TRIGGER	BIT(17)
++#define TXQ_CNGST_TIME_TRIGGER		BIT(16)
++#define TXQ_CNGST_TICKSEL_MASK		GENMASK(15, 0)
++
++#define REG_TXQ_DYN_TOTAL_THR		0x10a4
++#define REG_TXQ_DYN_CHAN_THR		0x10a8
++#define REG_TXQ_DYN_QUEUE_THR		0x10ac
++#define REG_TXQ_DEI_TOTAL_THR		0x10d4
++#define REG_TXQ_DEI_CHAN_THR		0x10d8
++#define REG_TXQ_DEI_QUEUE_THR		0x10dc
++#define TXQ_CNGST_MAX_THR_MASK		GENMASK(31, 16)
++#define TXQ_CNGST_MIN_THR_MASK		GENMASK(15, 0)
+ 
+ #define REG_SLA_TRTCM_CFG		0x1150
+ #define SLA_TRTCM_EN_MASK		BIT(31)
