@@ -16,8 +16,11 @@
 	#size-cells = <2>;
 
 	chosen {
-		/* Create Fastmap on first full attach for later UBI map restoration. */
-		bootargs-append = " ubi.fm_autoconvert=1";
+		/*
+		 * Create Fastmap on first full attach for faster UBI boot and match
+		 * the conntrack hash table to nf_conntrack_max=32768 (4:1 ratio).
+		 */
+		bootargs-append = " ubi.fm_autoconvert=1 nf_conntrack.hashsize=8192";
 	};
 
 	reserved-memory {
