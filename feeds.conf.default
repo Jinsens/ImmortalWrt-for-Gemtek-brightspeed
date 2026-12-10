@@ -5,13 +5,13 @@
 # source. Its packages are still installed into the image, but the feed name
 # is omitted from /etc/apk/repositories.d/distfeeds.list so `apk update`
 # does not request a missing packages.adb.
-#
+
 # ---------------------------------------------------------------------------
 # Pinning policy
 # ---------------------------------------------------------------------------
 # The three airoha-specific feeds below are pinned to an exact commit; every
 # other feed tracks its branch. The split is deliberate:
-#
+
 #   * Pinned (app_airoha, pon_drivers, onu_config) -- these carry the code this
 #     image is built around, they are small, single-maintainer repositories
 #     whose main branch moves without review, and a silent push there changes
@@ -19,14 +19,14 @@
 #     the tree alone: the same commit of this repository always produces the
 #     same feed content, and an upstream change can only enter through a
 #     reviewed bump of the pin below.
-#
+
 #   * Unpinned (packages, luci, routing, telephony, argon, easytier,
 #     helloworld, pushbot, ac_agent) -- immortalwrt/openwrt feed mirrors that
 #     must keep tracking their branches. .github/workflows/sync-upstream.yml
 #     merges immortalwrt/immortalwrt into this tree on a schedule; pinning
 #     those feeds would freeze the package set and make that merge flow
 #     meaningless (the merged tree would still build the old packages).
-#
+
 # ---------------------------------------------------------------------------
 # Pin syntax: '^' for a commit, NOT ';'
 # ---------------------------------------------------------------------------
@@ -41,7 +41,7 @@
 # git checkout SHA`, and on later runs it skips the feed entirely ("in case
 # git hash has been provided don't update the feed") -- which is exactly the
 # reproducibility we want.
-#
+
 # ---------------------------------------------------------------------------
 # How to bump a pin
 # ---------------------------------------------------------------------------
@@ -60,7 +60,7 @@
 #        ./scripts/feeds install -a -p <name>
 #   5. Build and test on hardware before releasing -- the pins are only as
 #      good as the commit they point at.
-#
+
 # Current pins and why (see docs/upstream-sync-2026-12.md for the full state):
 #   app_airoha  9263b4a6  naoki66/luci-app-airoha main
 #   pon_drivers e19bde08  naoki66/openwrt-pon-drivers main, airoha-xpon
